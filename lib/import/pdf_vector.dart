@@ -6,6 +6,8 @@ import 'dart:ui' as ui;
 import 'package:pdf_document/pdf_document.dart';
 import 'package:pdf_graphics/pdf_graphics.dart';
 
+import '../util/app_log.dart';
+
 /// PDF 向量显示：内容流解释成 Flutter Canvas 原语（纯 Dart，无 pdfium）。
 /// 流程：录制命令 → 解码图片（异步）→ 重放到画布。
 /// 坐标：全程 PDF 页空间（y 上），外层一次变换进屏（含 /Rotate）。
@@ -410,7 +412,9 @@ Future<({Uint8List png, int w, int h})?> renderPdfPageVector(
         if (decoded == null) continue;
         images[req] =
             await _imageFromRgba(decoded.rgba, decoded.width, decoded.height);
-      } catch (_) {}
+      } catch (e) {
+        AppLog.w('pdf', '內嵌圖片解碼失敗（該圖不顯示）: $e');
+      }
     }
     // 3. 重放进屏
     final W = dw.round().clamp(1, 4000);
@@ -447,7 +451,8 @@ Future<({Uint8List png, int w, int h})?> renderPdfPageVector(
     }
     if (data == null) return null;
     return (png: data.buffer.asUint8List(), w: W, h: H);
-  } catch (_) {
+  } catch (e) {
+    AppLog.w('pdf', '向量渲染失敗（該頁留空）: $e');
     return null;
   }
 }

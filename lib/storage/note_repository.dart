@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/note.dart';
+import '../util/app_log.dart';
 import 'note_store.dart';
 
 /// 本地存儲佈局：
@@ -110,7 +111,7 @@ class NoteRepository implements NoteStore {
           try {
             await oldThumb.delete();
           } catch (err) {
-            debugPrint('note_repository: delete old thumb failed: $err');
+            AppLog.w('store', '刪除舊縮圖失敗: $err');
           }
         }
       }
@@ -149,11 +150,11 @@ class NoteRepository implements NoteStore {
         try {
           await f.rename(p.join(target.parent.path, '$newBase$rest'));
         } catch (err) {
-          debugPrint('note_repository: move sidecar ${f.path} failed: $err');
+          AppLog.w('store', '搬移 sidecar 失敗 ${f.path}: $err');
         }
       }
     } catch (err) {
-      debugPrint('note_repository: sidecar sweep for ${existing.path} failed: $err');
+      AppLog.w('store', '掃清舊 base sidecar 失敗 ${existing.path}: $err');
     }
   }
 
@@ -189,7 +190,7 @@ class NoteRepository implements NoteStore {
           out.add(Note.decode(await e.readAsString()));
         } catch (err) {
           // 壞文件跳過，不讓整個列表掛掉（但要留痕：這等於該筆記憑空消失）
-          debugPrint('note_repository: skip corrupt note ${e.path}: $err');
+          AppLog.w('store', '跳過壞筆記（列表中不可見）${e.path}: $err');
         }
       }
     }
@@ -300,7 +301,7 @@ class NoteRepository implements NoteStore {
       final thumb = await thumbnailFileForId(id);
       if (await thumb.exists()) return await thumb.readAsBytes();
     } catch (e) {
-      debugPrint('note_repository: loadThumbnail $id failed: $e');
+      AppLog.w('store', '縮圖讀取失敗 $id: $e');
     }
     return null;
   }
@@ -328,7 +329,7 @@ class NoteRepository implements NoteStore {
       final bg = await backgroundFileForId(id, key);
       if (await bg.exists()) return await bg.readAsBytes();
     } catch (e) {
-      debugPrint('note_repository: loadBackground $id/$key failed: $e');
+      AppLog.w('store', '底圖讀取失敗 $id/$key: $e');
     }
     return null;
   }
@@ -355,7 +356,7 @@ class NoteRepository implements NoteStore {
       final f = await originalPdfFileForId(id);
       if (await f.exists()) return await f.readAsBytes();
     } catch (e) {
-      debugPrint('note_repository: loadOriginalPdf $id failed: $e');
+      AppLog.w('store', '原 PDF 讀取失敗 $id: $e');
     }
     return null;
   }
@@ -382,7 +383,7 @@ class NoteRepository implements NoteStore {
       final f = await imageFileForId(noteId, imageId);
       if (await f.exists()) return await f.readAsBytes();
     } catch (e) {
-      debugPrint('note_repository: loadImage $noteId/$imageId failed: $e');
+      AppLog.w('store', '貼圖讀取失敗 $noteId/$imageId: $e');
     }
     return null;
   }
@@ -402,7 +403,7 @@ class NoteRepository implements NoteStore {
       final f = await imageFileForId(noteId, imageId);
       if (await f.exists()) await f.delete();
     } catch (err) {
-      debugPrint('note_repository: deleteImage $noteId/$imageId failed: $err');
+      AppLog.w('store', '刪除貼圖失敗 $noteId/$imageId: $err');
     }
   }
 
@@ -427,12 +428,12 @@ class NoteRepository implements NoteStore {
           try {
             await e.delete();
           } catch (err) {
-            debugPrint('note_repository: delete sidecar $name failed: $err');
+            AppLog.w('store', '刪除 sidecar $name 失敗: $err');
           }
         }
       }
     } catch (err) {
-      debugPrint('note_repository: sidecar sweep for $id failed: $err');
+      AppLog.w('store', '掃清 sidecar 失敗 $id: $err');
     }
   }
 }

@@ -1,4 +1,5 @@
 import '../ink/velocity_tracker.dart';
+import '../util/app_log.dart';
 import 'settings_backend_default.dart'
     if (dart.library.io) 'settings_backend_io.dart'
     if (dart.library.js_interop) 'settings_backend_web.dart';
@@ -118,7 +119,10 @@ class AppSettings {
         final st = json['strokeEraserSize'];
         if (st is num) strokeEraserSize = st.toDouble();
       }
-    } catch (_) {}
+    } catch (e) {
+      // 設定檔壞/讀不到：用預設值繼續跑，但要留痕（手感變了查得到原因）
+      AppLog.w('settings', '設定載入失敗，用預設值: $e');
+    }
     _loaded = true;
   }
 

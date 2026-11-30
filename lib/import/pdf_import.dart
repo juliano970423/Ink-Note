@@ -1,9 +1,11 @@
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:pdf_document/pdf_document.dart';
 
 import '../models/note.dart';
 import '../storage/note_store.dart';
+import '../util/app_log.dart';
 import 'pdf_vector.dart';
 
 /// PDF 一页的渲染结果（PNG 字节 + 像素尺寸）。
@@ -79,7 +81,8 @@ Future<RenderedPdfPage?> renderPdfPageAtWidth(
         widthPx: renderWidth.toDouble());
     if (r == null) return null;
     return RenderedPdfPage(png: r.png, w: r.w, h: r.h);
-  } catch (_) {
+  } catch (e) {
+    AppLog.w('pdf', '單頁高清渲染失敗 src=$srcPage: $e');
     return null;
   }
 }
@@ -99,6 +102,30 @@ int? bgUpgradeWidth(
     if (s >= required) return s > maxWidth ? maxWidth : s;
   }
   return decoded < maxWidth ? maxWidth : null;
+}
+
+/// 匯入/解析失敗 → 使用者看得懂的一句話。
+/// 完整錯誤與堆疊走 `AppLog`（lib/util/app_log.dart），這裡只做人話映射。
+/// 分階段失敗各自呼叫（選檔/讀檔/解析），別把內部異常直接甩到 SnackBar。
+String describePdfError(Object e) {
+  final t = e.runtimeType.toString();
+  final s = e.toString();
+  if (e is OutOfMemoryError) return '記憶體不足，請換小一點的 PDF';
+  if (t.contains('Password')) return 'PDF 已加密，需要密碼才能打開';
+  if (t.contains('Unsupported')) return '這個 PDF 用了不支援的壓縮/特性';
+  if (t.contains('Parse') || e is FormatException) {
+    return '不是有效的 PDF（可能已損壞）';
+  }
+  if (e is StateError && s.contains('no pages')) {
+    return 'PDF 裡沒有可顯示的頁面';
+  }
+  // 不 import dart:io（Web 也要能編譯）：按型別名判斷讀檔類錯誤
+  if (t.contains('FileSystem') || t.contains('PathAccess')) {
+    return '讀不到檔案（權限不足或檔案已被移走）';
+  }
+  if (e is PlatformException) return '系統檔案選擇器出錯';
+  final short = s.length > 160 ? '${s.substring(0, 160)}…' : s;
+  return '失敗原因：$short';
 }
 
 /// 由 PDF bytes 建底圖筆記並落盤（原檔 + 第一頁底圖）。

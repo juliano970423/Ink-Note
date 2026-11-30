@@ -8,6 +8,7 @@ import 'package:one_dollar_unistroke_recognizer/one_dollar_unistroke_recognizer.
 import 'package:perfect_freehand/perfect_freehand.dart' as pf;
 
 import '../models/note.dart';
+import '../util/app_log.dart';
 import 'velocity_tracker.dart';
 
 /// 工具：書寫 / 按筆畫橡皮 / 像素橡皮 / 圈選。
@@ -547,7 +548,9 @@ Future<ui.Image?> decodePng(Uint8List bytes) async {
     final codec = await ui.instantiateImageCodec(bytes);
     final frame = await codec.getNextFrame();
     return frame.image;
-  } catch (_) {
+  } catch (e) {
+    // 解碼失敗=畫面上少一塊，留痕才查得到（COMPAT：兜底不等於靜默）
+    AppLog.w('image', '解碼失敗 (${bytes.length} bytes): $e');
     return null;
   }
 }

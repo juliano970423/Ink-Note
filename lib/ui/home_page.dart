@@ -11,6 +11,7 @@ import '../import/share_receive.dart'
 import '../models/note.dart';
 import '../settings/app_settings.dart';
 import '../storage/note_store.dart';
+import '../util/app_log.dart';
 import 'editor_page.dart';
 import 'settings_page.dart';
 
@@ -29,8 +30,9 @@ Future<String> ingestSharedPdf({
     await reload();
     notify('已導入「${note.title}」');
     return note.title;
-  } catch (e) {
-    notify('PDF 打不開：$e');
+  } catch (e, s) {
+    AppLog.e('share', '分享導入失敗 $fileName', error: e, stack: s);
+    notify('PDF 打不開：${describePdfError(e)}');
     return '';
   }
 }
@@ -62,6 +64,10 @@ class _HomePageState extends State<HomePage> {
   Note? _openNote;
   // 系統分享/打開方式投遞的 PDF（Android/iOS；桌面/Web 空流）。
   StreamSubscription<SharedPdf>? _shareSub;
+  // 分享接收過程的失敗訊息（暫存檔被清/無權限）→ toast，不再無聲。
+  StreamSubscription<String>? _shareErrSub;
+  // 匯入進行中（防連點：選檔器/解析沒結束前忽略再次點擊）。
+  bool _importing = false;
 
   /// 「其他」（未分類）篩選值。控制字符會被 [Note.sanitizeFolder] 過濾，
   /// 真實資料夾不可能撞名。
@@ -78,11 +84,13 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     _reload();
     _shareSub = PdfShareReceiver().receive().listen(_takeSharedPdf);
+    _shareErrSub = PdfShareReceiver().errors.listen(_toast);
   }
 
   @override
   void dispose() {
     _shareSub?.cancel();
+    _shareErrSub?.cancel();
     super.dispose();
   }
 
@@ -219,43 +227,85 @@ class _HomePageState extends State<HomePage> {
 
   /// 匯入 PDF：選檔 → 建底圖筆記 → 直接打開編輯器（其餘頁面後台載入）。
   /// 分享接收共用 [createPdfNote]（不開編輯器版在 [ingestSharedPdf]）。
+  ///
+  /// 錯誤處理三原則（本函式是「選了檔卻沒反應也沒報錯」的重災區）：
+  /// 1. 選檔/讀檔/解析各自出錯各自出聲——讀檔以前在 try 外面，失敗=無聲；
+  /// 2. 選檔回 null 是「使用者取消」，與失敗分開，不彈錯；
+  /// 3. 進度框在讀檔「之前」掛上，大檔讀檔期不再像卡死；防連點。
+  static const int _kMaxImportBytes = 300 * 1024 * 1024; // 300 MB
+
   Future<void> _importPdf() async {
-    final file = await FilePicker.pickFile(
-      type: FileType.custom,
-      allowedExtensions: ['pdf'],
-    );
-    if (file == null || !mounted) return;
-    final bytes = await file.readAsBytes();
-    if (!mounted) return;
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => const AlertDialog(
-        content: Row(
-          children: [
-            SizedBox(
-              width: 24,
-              height: 24,
-              child: CircularProgressIndicator(strokeWidth: 3),
-            ),
-            SizedBox(width: 16),
-            Expanded(child: Text('正在打開 PDF（其餘頁面後台載入）…')),
-          ],
-        ),
-      ),
-    );
+    if (_importing) return;
+    _importing = true;
+    NavigatorState? progressNav; // 進度框所在 navigator（保證只 pop 一次）
+    var progressShown = false;
+    var phase = '選檔'; // 失敗時標明卡在哪一段（日誌/提示都用）
     try {
-      final note =
-          await createPdfNote(widget.repo, bytes, file.name, folder: _createFolder);
+      // ① 選檔：插件拋錯 ≠ 使用者取消
+      PlatformFile? file;
+      try {
+        file = await FilePicker.pickFile(
+          type: FileType.custom,
+          allowedExtensions: ['pdf'],
+        );
+      } catch (e, s) {
+        AppLog.e('import', '檔案挑選器失敗', error: e, stack: s);
+        _toast('打不開檔案選擇器：${describePdfError(e)}');
+        return;
+      }
+      if (file == null) return; // 使用者取消：靜默
       if (!mounted) return;
-      Navigator.pop(context);
+      phase = '讀檔';
+
+      // ② 大小上限：讀檔前先擋（讀進記憶體再解析，太大的檔會把進程撑爆）
+      final size = file.lengthSync() ?? await file.length();
+      if (size != null && size > _kMaxImportBytes) {
+        final mb = (size / 1024 / 1024).toStringAsFixed(0);
+        AppLog.w('import', '拒絕過大 PDF $mb MB（${file.name}）');
+        _toast('這個 PDF 太大了（$mb MB），上限 300 MB');
+        return;
+      }
+      if (!mounted) return; // await 之後再碰 context 前先確認還活著
+
+      // ③ 進度框：讀檔之前就掛上
+      unawaited(showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => const AlertDialog(
+          content: Row(
+            children: [
+              SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 3),
+              ),
+              SizedBox(width: 16),
+              Expanded(child: Text('正在匯入 PDF…（讀取＋解析）')),
+            ],
+          ),
+        ),
+      ));
+      progressNav = Navigator.of(context);
+      progressShown = true;
+
+      final bytes = await file.readAsBytes();
+      phase = '解析/建檔';
+      final note = await createPdfNote(widget.repo, bytes, file.name,
+          folder: _createFolder);
+      if (!mounted) return;
+      progressShown = false;
+      progressNav.pop();
       await _openNewNote(note);
-    } catch (e) {
-      if (!mounted) return;
-      Navigator.pop(context);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('PDF 打不開：$e')),
-      );
+    } catch (e, s) {
+      AppLog.e('import', '匯入 PDF 失敗（$phase）', error: e, stack: s);
+      if (progressShown && progressNav != null) {
+        progressShown = false;
+        progressNav.pop();
+      }
+      if (mounted) _toast('PDF 打不開（$phase）：${describePdfError(e)}');
+    } finally {
+      if (progressShown && progressNav != null) progressNav.pop();
+      _importing = false;
     }
   }
 
@@ -469,7 +519,10 @@ class _HomePageState extends State<HomePage> {
     }
     try {
       await widget.repo.deleteFolder(folder);
-    } catch (_) {}
+    } catch (e, s) {
+      AppLog.e('folder', '刪除資料夾失敗 $folder', error: e, stack: s);
+      _toast('刪除資料夾失敗：$e');
+    }
     await _reload();
   }
 
@@ -790,7 +843,8 @@ class _HomePageState extends State<HomePage> {
   Future<Uint8List?> _thumbBytes(String id) async {
     try {
       return await widget.repo.loadThumbnail(id);
-    } catch (_) {
+    } catch (e) {
+      AppLog.w('thumb', '縮圖讀取失敗 $id: $e');
       return null;
     }
   }

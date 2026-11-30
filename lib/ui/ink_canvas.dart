@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import '../ink/stroke_renderer.dart';
 import '../ink/velocity_tracker.dart' as ink;
 import '../models/note.dart';
+import '../util/app_log.dart';
 
 /// 手寫畫布：用 [Listener] 採集 onPointerDown/Move/Up（不用 GestureDetector）。
 /// 時間戳用 event.timeStamp；忽略 event.pressure；滑鼠完整可用。
@@ -634,7 +635,7 @@ class InkCanvasState extends State<InkCanvas> {
     } catch (e) {
       // 重建例外：dirty 標記已在開頭清掉，不掛回去 = 一次暫時性錯誤
       // 就永久白屏。掛回重試；連續失敗 3 次放棄（防無限重建循環）。
-      debugPrint('ink_canvas: rebuild failed (attempt ${_buildFailures + 1}): $e');
+      AppLog.w('canvas', '重建失敗（第 ${_buildFailures + 1} 次）: $e');
       if (_buildFailures < 3) {
         _buildFailures++;
         if (all) {

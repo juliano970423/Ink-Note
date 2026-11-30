@@ -5,6 +5,7 @@ import 'package:pdf_document/pdf_document.dart';
 
 import '../ink/stroke_renderer.dart';
 import '../models/note.dart';
+import '../util/app_log.dart';
 
 /// 向量匯出：原 PDF 原樣保留（字保持向量可選），筆跡轉成 PDF 批註疊加上去。
 /// 筆跡座標是顯示系（底圖顯示 [_dispW] 內容 px 寬，頁內 x∈[24, 24+_dispW]），
@@ -201,8 +202,9 @@ Uint8List buildVectorPdf({
             PdfRect(ll, bb, rr, tt),
             PdfEmbeddableImage.decode(bytes),
           );
-        } catch (_) {
+        } catch (e) {
           // 單張壞圖跳過，不整頁回退光柵
+          AppLog.w('export', '嵌入圖片失敗（跳過該圖）: $e');
         }
       }
       for (final (_, s) in indexed) {

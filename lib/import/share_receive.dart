@@ -16,6 +16,7 @@ import 'package:path/path.dart' as p;
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 
 import 'share_common.dart';
+import '../util/app_log.dart';
 
 class PdfShareReceiver {
   PdfShareReceiver._();
@@ -25,7 +26,18 @@ class PdfShareReceiver {
   factory PdfShareReceiver() => _instance;
 
   StreamController<SharedPdf>? _ctl;
+  StreamController<String>? _errCtl;
   final PdfShareSeen _seen = PdfShareSeen();
+
+  /// 接收過程的失敗訊息（暫存檔被系統清掉/無權限）：home 拿去 toast，
+  /// 分享導入不再「沒反應也沒報錯」。broadcast：沒人聽就丟棄。
+  Stream<String> get errors =>
+      (_errCtl ??= StreamController<String>.broadcast()).stream;
+
+  void _fail(String message) {
+    AppLog.w('share', message);
+    _errCtl?.add(message);
+  }
 
   /// 開始接收（同一進程多次調用共享同一條流，不會雙重 import）。
   Stream<SharedPdf> receive() {
@@ -58,8 +70,9 @@ class PdfShareReceiver {
       final bytes = await File(f.path).readAsBytes();
       if (!_seen.isNew(f.path, bytes.length)) return;
       ctl.add(SharedPdf(fileName: name, bytes: bytes));
-    } catch (_) {
-      // 檔案已被系統清掉 / 無權限：靜默跳過，接收端不值得為它彈錯。
+    } catch (e) {
+      // 檔案已被系統清掉 / 無權限：接收端只提示一句，不值得為它彈錯框
+      _fail('分享的 PDF 讀不到（${f.path}）：$e');
     }
   }
 
@@ -82,8 +95,9 @@ class PdfShareReceiver {
       for (final path in pending ?? const <dynamic>[]) {
         await _offerPath(ctl, path as String);
       }
-    } catch (_) {
+    } catch (e) {
       // 橋未到位（除錯/舊製品）：只丟 file:// 路徑，插件路徑不受影響。
+      _fail('iOS 分享橋未就緒：$e');
     }
   }
 
@@ -94,8 +108,9 @@ class PdfShareReceiver {
       if (pdf == null) return;
       if (!_seen.isNew(path, pdf.size)) return;
       ctl.add(pdf);
-    } catch (_) {
-      // 檔案被清掉 / 雲端未拉下來：靜默跳過，同 _handle。
+    } catch (e) {
+      // 檔案被清掉 / 雲端未拉下來：同 _handle，留痕並提示一句
+      _fail('分享的 PDF 讀不到（$path）：$e');
     }
   }
 }

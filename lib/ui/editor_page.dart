@@ -19,6 +19,7 @@ import '../ink/velocity_tracker.dart';
 import '../models/note.dart';
 import '../settings/app_settings.dart';
 import '../storage/note_store.dart';
+import '../util/app_log.dart';
 import 'eraser_icons.dart';
 import 'ink_canvas.dart';
 
@@ -205,7 +206,9 @@ class _EditorPageState extends State<EditorPage> {
           _bgImages[i] = img;
           _bgWidths[i] = img.width;
         }
-      } catch (_) {}
+      } catch (e) {
+        AppLog.w('bg', '底圖載入失敗 p$i ${_note.id}: $e');
+      }
     }
     _canvasKey.currentState?.setBgImages(Map<int, ui.Image>.from(_bgImages));
   }
@@ -229,7 +232,9 @@ class _EditorPageState extends State<EditorPage> {
         if (bytes == null || !mounted) continue;
         final img = await decodePng(bytes);
         if (img != null && mounted) _noteImgs[m.id] = img;
-      } catch (_) {}
+      } catch (e) {
+        AppLog.w('image', '貼圖載入失敗 ${m.id} ${_note.id}: $e');
+      }
     }
     _canvasKey.currentState?.setNoteImages(Map<String, ui.Image>.from(_noteImgs));
     // 貼圖烘進快取：解碼到達後必須重建，否則只見選中框不見圖
@@ -291,7 +296,9 @@ class _EditorPageState extends State<EditorPage> {
       if (orig == null) {
         try {
           orig = await widget.repo.loadOriginalPdf(_note.id);
-        } catch (_) {
+        } catch (e) {
+          // 沒有原檔只能用已存底圖（重渲染/補頁會跳過）
+          AppLog.w('bg', '原 PDF 讀取失敗 ${_note.id}: $e');
           orig = null;
         }
         if (!mounted) return;
@@ -308,15 +315,18 @@ class _EditorPageState extends State<EditorPage> {
         Uint8List? png;
         try {
           png = await widget.repo.loadBackground(_note.id, _bgKey(i));
-        } catch (_) {}
+        } catch (e) {
+          AppLog.w('bg', '底圖讀檔失敗 p$i ${_note.id}: $e');
+        }
         if (png == null && orig != null && !origBad) {
           final src = _bgSrc(i);
           if (src != null) {
             if (doc == null) {
               try {
                 doc = PdfDocument.open(orig);
-              } catch (_) {
+              } catch (e) {
                 // 原檔壞/打不開：標記後續頁不再嘗試重渲染
+                AppLog.w('bg', '原 PDF 打不開，跳過補頁 ${_note.id}: $e');
                 origBad = true;
               }
             }
@@ -331,10 +341,14 @@ class _EditorPageState extends State<EditorPage> {
                     try {
                       await widget.repo
                           .saveBackground(_note.id, _bgKey(i), png);
-                    } catch (_) {}
+                    } catch (e) {
+                      AppLog.w('bg', '底圖存檔失敗 p$i ${_note.id}: $e');
+                    }
                   }
                 }
-              } catch (_) {}
+              } catch (e) {
+                AppLog.w('bg', '單頁重渲染失敗 p$i ${_note.id}: $e');
+              }
             }
           }
         }
@@ -355,7 +369,9 @@ class _EditorPageState extends State<EditorPage> {
           _canvasKey.currentState
               ?.setBgImages(Map<int, ui.Image>.from(_bgImages));
           _canvasKey.currentState?.invalidateCache();
-        } catch (_) {}
+        } catch (e) {
+          AppLog.w('bg', '底圖解碼失敗 p$i ${_note.id}: $e');
+        }
         // 让帧：别把 UI 线程一口气占满
         await Future<void>.delayed(const Duration(milliseconds: 16));
       }
@@ -376,7 +392,8 @@ class _EditorPageState extends State<EditorPage> {
     if (orig == null) {
       try {
         orig = await widget.repo.loadOriginalPdf(_note.id);
-      } catch (_) {
+      } catch (e) {
+        AppLog.w('bg', '升級取原 PDF 失敗 ${_note.id}: $e');
         return;
       }
       if (!mounted) return;
@@ -491,9 +508,22 @@ class _EditorPageState extends State<EditorPage> {
         if (png != null) {
           await widget.repo.saveThumbnail(_note.id, png);
         }
-      } catch (_) {}
+      } catch (e) {
+        AppLog.w('save', '縮圖生成/保存失敗（不影響正文）: $e');
+      }
       widget.onSaved?.call();
       if (mounted) setState(() {});
+    } catch (e, s) {
+      // 存檔失敗必須出聲：靜默丟保存是最貴的錯（用戶以為存了）
+      AppLog.e('save', '存檔失敗 ${_note.id}', error: e, stack: s);
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..clearSnackBars()
+          ..showSnackBar(SnackBar(
+            content: Text('存檔失敗：$e'),
+            duration: const Duration(seconds: 6),
+          ));
+      }
     } finally {
       _saving = false;
     }
@@ -1368,7 +1398,9 @@ class _EditorPageState extends State<EditorPage> {
     ui.Image? img;
     try {
       img = await decodePng(pngBytes);
-    } catch (_) {}
+    } catch (e) {
+      AppLog.w('image', '插入圖片解碼失敗: $e');
+    }
     if (img == null || !mounted) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1409,7 +1441,11 @@ class _EditorPageState extends State<EditorPage> {
     _canvasKey.currentState?.selectImageLocal(meta.id);
     try {
       await widget.repo.saveImage(_note.id, meta.id, pngBytes);
-    } catch (_) {}
+    } catch (e, s) {
+      // PNG 沒落盤：meta 已進筆記，重開會缺圖——必須留痕
+      AppLog.e('image', '貼圖存檔失敗 ${meta.id} ${_note.id}',
+          error: e, stack: s);
+    }
     if (!mounted) return;
     await _loadNoteImages();
     if (!mounted) return;
@@ -1424,7 +1460,15 @@ class _EditorPageState extends State<EditorPage> {
     Uint8List? bytes;
     try {
       bytes = await Pasteboard.image;
-    } catch (_) {}
+    } catch (e, s) {
+      AppLog.e('image', '剪貼簿讀取失敗', error: e, stack: s);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('讀取剪貼簿失敗：${describePdfError(e)}')),
+        );
+      }
+      return;
+    }
     if (bytes == null || bytes.isEmpty) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1441,12 +1485,26 @@ class _EditorPageState extends State<EditorPage> {
     dynamic file;
     try {
       file = await FilePicker.pickFile(type: FileType.image);
-    } catch (_) {}
+    } catch (e, s) {
+      AppLog.e('image', '圖片挑選器失敗', error: e, stack: s);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('打不開檔案選擇器：${describePdfError(e)}')),
+        );
+      }
+      return;
+    }
     if (file == null) return; // 取消：靜默返回
     Uint8List b;
     try {
       b = await file.readAsBytes() as Uint8List;
-    } catch (_) {
+    } catch (e, s) {
+      AppLog.e('image', '圖片讀檔失敗', error: e, stack: s);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('讀不了這張圖片：${describePdfError(e)}')),
+        );
+      }
       return;
     }
     if (b.isEmpty) return;
@@ -1803,7 +1861,9 @@ class _EditorPageState extends State<EditorPage> {
       Uint8List? bytes;
       try {
         bytes = await widget.repo.loadImage(_note.id, m.id);
-      } catch (_) {}
+      } catch (e) {
+        AppLog.w('image', '複製讀圖失敗 ${m.id} ${_note.id}: $e');
+      }
       if (bytes == null) continue; // PNG 丟了：只複筆跡，跳過該圖
       final nm = NoteImage(
         id: Note.newId(),
@@ -1816,7 +1876,9 @@ class _EditorPageState extends State<EditorPage> {
       );
       try {
         await widget.repo.saveImage(_note.id, nm.id, bytes);
-      } catch (_) {}
+      } catch (e) {
+        AppLog.w('image', '複製存圖失敗 ${nm.id} ${_note.id}: $e');
+      }
       imgCopies.add(nm);
     }
     setState(() {
@@ -2267,7 +2329,8 @@ class _EditorPageState extends State<EditorPage> {
               hlWidth: _hlWidth,
             );
             vector = true;
-          } catch (_) {
+          } catch (e) {
+            AppLog.w('export', '向量匯出失敗，回退光柵: $e');
             bytes = null;
           }
         }
@@ -2290,7 +2353,8 @@ class _EditorPageState extends State<EditorPage> {
                   : 'PDF 已匯出：$where$tag')),
         );
       }
-    } catch (e) {
+    } catch (e, s) {
+      AppLog.e('export', '匯出 PDF 失敗', error: e, stack: s);
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('匯出失敗：$e')),
