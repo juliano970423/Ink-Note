@@ -79,26 +79,12 @@ Uint8List buildVectorPdf({
   final editor = PdfEditor(doc);
   final origCount = doc.pageCount;
 
-  // 顯示頁 → 原 PDF 頁：
-  // - src 有值：顯式來源（越界/重複認領 → 空白頁）；
-  // - src 為 null + key 為空：程式內建筆記，按位置對應（舊行為）；
-  // - src 為 null + key 是舊式 `p{j}`：舊文件條目，按原位置 j 認領；
-  // - src 為 null + 新 key：後加的空白頁。
+  // 顯示頁 → 原 PDF 頁：src 即真相（舊文件無 src 的已在 Note.fromJson
+  // 正規化補齊），null = 後加的空白頁；越界/重複認領 → 空白頁。
   final used = <int>{};
   final effSrc = <int?>[];
   for (var i = 0; i < backgrounds.length; i++) {
     int? s = backgrounds[i].src;
-    if (s == null) {
-      int? j;
-      final key = backgrounds[i].key;
-      if (key.isEmpty) {
-        j = i;
-      } else {
-        final m = RegExp(r'^p(\d+)$').firstMatch(key);
-        if (m != null) j = int.parse(m[1]!);
-      }
-      if (j != null && j < origCount && !used.contains(j)) s = j;
-    }
     if (s != null && (s < 0 || s >= origCount || !used.add(s))) s = null;
     effSrc.add(s);
   }

@@ -118,7 +118,7 @@ void main() {
     final out = buildVectorPdf(
       original: Uint8List.fromList(orig),
       strokes: strokes,
-      backgrounds: const [PageBg(w: 800, h: 1131)],
+      backgrounds: const [PageBg(w: 800, h: 1131, src: 0)],
     );
     // 增量更新：原文是輸出前綴
     expect(out.length, greaterThan(orig.length));
@@ -133,7 +133,7 @@ void main() {
     final outEmpty = buildVectorPdf(
       original: Uint8List.fromList(orig),
       strokes: const [],
-      backgrounds: const [PageBg(w: 800, h: 1131)],
+      backgrounds: const [PageBg(w: 800, h: 1131, src: 0)],
     );
     expect(outEmpty.length, greaterThan(orig.length));
     expect(out.length, greaterThan(outEmpty.length));
@@ -225,7 +225,7 @@ void main() {
     final out = buildVectorPdf(
       original: Uint8List.fromList(orig),
       strokes: [_line()],
-      backgrounds: const [PageBg(w: 800, h: 1131)],
+      backgrounds: const [PageBg(w: 800, h: 1131, src: 0)],
       images: const [img],
       imageBytes: {'im1': tinyPng()},
     );
@@ -245,7 +245,7 @@ void main() {
     final noBytes = buildVectorPdf(
       original: Uint8List.fromList(orig),
       strokes: [_line()],
-      backgrounds: const [PageBg(w: 800, h: 1131)],
+      backgrounds: const [PageBg(w: 800, h: 1131, src: 0)],
       images: const [img],
     );
     final reopened2 = pdoc.PdfDocument.open(noBytes);

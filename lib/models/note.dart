@@ -398,6 +398,21 @@ class Note {
     final bgs = (json['backgrounds'] as List? ?? [])
         .map((e) => PageBg.fromJson(e as Map<String, dynamic>))
         .toList();
+    // 舊文件正規化（docs/COMPAT.md #2/#3）：解析時把缺的 key/src 補齊一次，
+    // 下次存檔隨 toJson 寫回，讀取端（渲染/面板/向量匯出）從此只認 src/key，
+    // 不再各自兜底。key 缺 → `p{下標}`（對應舊底圖檔名）；src 缺且 key 是
+    // 舊式 `pN`/空 → 原頁碼 N/下標（與舊 _bgSrc 行為一致）。
+    for (var i = 0; i < bgs.length; i++) {
+      final b = bgs[i];
+      if (b.key.isNotEmpty && b.src != null) continue;
+      final m = RegExp(r'^p(\d+)$').firstMatch(b.key);
+      bgs[i] = PageBg(
+        w: b.w,
+        h: b.h,
+        key: b.key.isEmpty ? 'p$i' : b.key,
+        src: b.src ?? (b.key.isEmpty ? i : (m != null ? int.parse(m[1]!) : null)),
+      );
+    }
     // PDF 筆記：筆跡/圖片落在底圖列表之外的頁（舊版虛擬空白頁），補成真正的
     // 空白頁條目（鍵 `x{頁碼}` 穩定，尺寸套末頁），版式/匯出不再有特例。
     if (bgs.isNotEmpty) {

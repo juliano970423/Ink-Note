@@ -109,7 +109,9 @@ class NoteRepository implements NoteStore {
         if (await oldThumb.exists()) {
           try {
             await oldThumb.delete();
-          } catch (_) {}
+          } catch (err) {
+            debugPrint('note_repository: delete old thumb failed: $err');
+          }
         }
       }
     }
@@ -155,51 +157,7 @@ class NoteRepository implements NoteStore {
     }
   }
 
-  /// 過渡補丁索引（檔名 → 文件）：找回舊版 save 只搬 json 遺留的 sidecar 孤兒。
-  /// 全目錄只掃一次（其後的 miss 都是純記憶體查找）；新 save 已會搬 sidecar，
-  /// 全部既有筆記自癒過一遍（不再命中）後，可連同 [_adoptOrphan] 三個呼叫點移除。
-  Map<String, File>? _orphanIndex;
-
-  Future<Map<String, File>> _scanOrphanIndex() async {
-    final out = <String, File>{};
-    try {
-      if (await notesDir.exists()) {
-        await for (final e in notesDir.list(recursive: true)) {
-          if (e is File) out[e.uri.pathSegments.last] = e;
-        }
-      }
-    } catch (_) {}
-    return out;
-  }
-
-  /// 過渡補丁：[target]（按當前 json 路徑推導）缺檔時，按 id 找回舊 base 下
-  /// 的同名 sidecar 並 rename 到 [target]（一次性遷移，之後走正常快路徑）。
-  /// [suffix] 形如 `_bgk0.png` / `_orig.pdf` / `_imgab12.png`（id 後緊接 `_`）
-  /// 或 `.png`（縮圖，id 在檔名結尾——此型別排除夾著 `_{id}_` 的檔，防誤認
-  /// `_img{id}.png`）。id 是唯一 hex，endsWith 帶 id 不會誤認別篇的文件。
-  /// 找不到返回 null。
-  Future<File?> _adoptOrphan(String id, String suffix, File target) async {
-    final index = _orphanIndex ??= await _scanOrphanIndex();
-    final full = '_$id$suffix';
-    final tailStyle = suffix == '.png'; // 縮圖：id 在結尾
-    for (final e in index.entries.toList()) {
-      final name = e.key;
-      if (!name.endsWith(full)) continue;
-      if (tailStyle && name.contains('_${id}_')) continue;
-      if (e.value.path == target.path) return e.value;
-      try {
-        await e.value.rename(target.path);
-        index.remove(name);
-        debugPrint('note_repository: adopt orphan $name -> ${target.path}');
-        return target;
-      } catch (err) {
-        debugPrint('note_repository: adopt orphan $name failed: $err');
-        return e.value; // 搬不動（被占用等）：先用原位置，至少能顯示
-      }
-    }
-    return null;
-  }
-
+  /// sidecar 檔名安全化：key 只保留 `[A-Za-z0-9_-]`（防路徑注入/怪檔名）。
   static String _safeKey(String key) =>
       key.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
 
@@ -229,8 +187,9 @@ class NoteRepository implements NoteStore {
       if (e is File && e.path.endsWith('.json') && !e.path.endsWith('.tmp')) {
         try {
           out.add(Note.decode(await e.readAsString()));
-        } catch (_) {
-          // 壞文件跳過，不讓整個列表掛掉
+        } catch (err) {
+          // 壞文件跳過，不讓整個列表掛掉（但要留痕：這等於該筆記憑空消失）
+          debugPrint('note_repository: skip corrupt note ${e.path}: $err');
         }
       }
     }
@@ -340,12 +299,9 @@ class NoteRepository implements NoteStore {
     try {
       final thumb = await thumbnailFileForId(id);
       if (await thumb.exists()) return await thumb.readAsBytes();
-      // 過渡補丁：孤兒縮圖找回來用（見 _adoptOrphan）
-      final adopted = await _adoptOrphan(id, '.png', thumb);
-      if (adopted != null && await adopted.exists()) {
-        return await adopted.readAsBytes();
-      }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('note_repository: loadThumbnail $id failed: $e');
+    }
     return null;
   }
 
@@ -371,12 +327,9 @@ class NoteRepository implements NoteStore {
     try {
       final bg = await backgroundFileForId(id, key);
       if (await bg.exists()) return await bg.readAsBytes();
-      // 過渡補丁：舊版 save 只搬 json 留下的孤兒底圖，找回來用（見 _adoptOrphan）
-      final adopted = await _adoptOrphan(id, '_bg${_safeKey(key)}.png', bg);
-      if (adopted != null && await adopted.exists()) {
-        return await adopted.readAsBytes();
-      }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('note_repository: loadBackground $id/$key failed: $e');
+    }
     return null;
   }
 
@@ -401,12 +354,9 @@ class NoteRepository implements NoteStore {
     try {
       final f = await originalPdfFileForId(id);
       if (await f.exists()) return await f.readAsBytes();
-      // 過渡補丁：孤兒原檔找回來用（見 _adoptOrphan）
-      final adopted = await _adoptOrphan(id, '_orig.pdf', f);
-      if (adopted != null && await adopted.exists()) {
-        return await adopted.readAsBytes();
-      }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('note_repository: loadOriginalPdf $id failed: $e');
+    }
     return null;
   }
 
@@ -431,13 +381,9 @@ class NoteRepository implements NoteStore {
     try {
       final f = await imageFileForId(noteId, imageId);
       if (await f.exists()) return await f.readAsBytes();
-      // 過渡補丁：孤兒貼圖找回來用（見 _adoptOrphan）
-      final adopted =
-          await _adoptOrphan(noteId, '_img${_safeKey(imageId)}.png', f);
-      if (adopted != null && await adopted.exists()) {
-        return await adopted.readAsBytes();
-      }
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('note_repository: loadImage $noteId/$imageId failed: $e');
+    }
     return null;
   }
 
@@ -455,7 +401,9 @@ class NoteRepository implements NoteStore {
     try {
       final f = await imageFileForId(noteId, imageId);
       if (await f.exists()) await f.delete();
-    } catch (_) {}
+    } catch (err) {
+      debugPrint('note_repository: deleteImage $noteId/$imageId failed: $err');
+    }
   }
 
   @override

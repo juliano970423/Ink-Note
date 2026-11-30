@@ -171,7 +171,7 @@ void main() {
     final newJson = (await repo.findNoteFile('f0e1d2'))!;
     expect(newJson.path, isNot(oldJson.path));
     final newBase = newJson.path.replaceAll(RegExp(r'\.json$'), '');
-    // 直接查檔案系統（走 load 會被孤兒自癒掩蓋，測不到搬移本身）
+    // 直接查檔案系統：確認 sidecar 真的搬了（不只 load 讀得到）
     for (final s in sidecarSuffixes) {
       expect(await File('$newBase$s').exists(), isTrue, reason: '新 base$s');
       expect(await File('$oldBase$s').exists(), isFalse, reason: '舊 base$s');
@@ -204,49 +204,6 @@ void main() {
     expect(await repo.loadOriginalPdf('b10001'), [9]);
     expect(await repo.loadImage('b10001', 'ab12'), [4]);
     expect(await repo.loadThumbnail('b10001'), [7]);
-  });
-
-  test('孤兒 sidecar 自癒：舊版只搬 json 遺留的檔，打開時掃描找回並搬回',
-      () async {
-    await repo.save(_note('c2ffee', '孤兒'));
-    await repo.saveBackground('c2ffee', 'k0', [1, 2, 3]);
-    await repo.saveOriginalPdf('c2ffee', [9]);
-    await repo.saveImage('c2ffee', 'ab12', [4]);
-    final json = (await repo.findNoteFile('c2ffee'))!;
-    final oldBase = json.path.replaceAll(RegExp(r'\.json$'), '');
-    // 模擬舊版 save 的行為：json 改名，sidecar 全留原地
-    final newJson = await json
-        .rename('${json.parent.path}/2026-01-01_孤兒_c2ffee.json');
-    final newBase = newJson.path.replaceAll(RegExp(r'\.json$'), '');
-    for (final s in ['_bgk0.png', '_orig.pdf', '_imgab12.png']) {
-      expect(await File('$oldBase$s').exists(), isTrue, reason: '孤兒$s');
-    }
-
-    // 打開即自癒：讀到內容，且 sidecar 搬回當前 base
-    expect(await repo.loadBackground('c2ffee', 'k0'), [1, 2, 3]);
-    expect(await repo.loadOriginalPdf('c2ffee'), [9]);
-    expect(await repo.loadImage('c2ffee', 'ab12'), [4]);
-    for (final s in ['_bgk0.png', '_orig.pdf', '_imgab12.png']) {
-      expect(await File('$newBase$s').exists(), isTrue, reason: '搬回$s');
-      expect(await File('$oldBase$s').exists(), isFalse, reason: '孤兒消失$s');
-    }
-    // 第二次走快路徑（檔已在當前 base）
-    expect(await repo.loadBackground('c2ffee', 'k0'), [1, 2, 3]);
-  });
-
-  test('孤兒縮圖自癒：改名遺留的縮圖打開時找回並搬回當前 base', () async {
-    await repo.save(_note('d4e5f6', '縮圖'));
-    await repo.saveThumbnail('d4e5f6', [7, 7]);
-    final json = (await repo.findNoteFile('d4e5f6'))!;
-    final oldBase = json.path.replaceAll(RegExp(r'\.json$'), '');
-    final newJson = await json
-        .rename('${json.parent.path}/2026-01-01_縮圖_d4e5f6.json');
-    final newBase = newJson.path.replaceAll(RegExp(r'\.json$'), '');
-    expect(await File('$oldBase.png').exists(), isTrue, reason: '孤兒縮圖');
-
-    expect(await repo.loadThumbnail('d4e5f6'), [7, 7]);
-    expect(await File('$newBase.png').exists(), isTrue);
-    expect(await File('$oldBase.png').exists(), isFalse);
   });
 
   test('delete 連孤兒 sidecar 一起清（舊 base 殘留不留垃圾）', () async {

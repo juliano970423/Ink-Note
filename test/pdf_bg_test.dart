@@ -142,11 +142,11 @@ void main() {
     expect(find.text('第 3/3 頁'), findsOneWidget);
   });
 
-  testWidgets('頁面管理副標題：舊版無 src 走 _bgSrc 兜底（不誤顯示空白頁）',
+  testWidgets('頁面管理副標題：舊文件無 src 經 fromJson 正規化（不誤顯示空白頁）',
       (tester) async {
     final store = MemoryNoteStore();
-    // 舊版相容：有 key 無 src——渲染端 _bgSrc 按 key 解析原頁碼，
-    // 面板副標題以前只認 bg.src → 這種頁顯示成「空白頁」。
+    // 舊版相容：有 key 無 src——Note.fromJson 解析時按 key（p0）補 src，
+    // 面板副標題只認 bg.src；不補的話這種頁會顯示成「空白頁」。
     final note = Note(
       id: 'lg1cy',
       title: 'legacy',
@@ -170,7 +170,7 @@ void main() {
     expect(find.textContaining('空白頁 ·'), findsNothing);
   });
 
-  test('bg keyless stays empty + overflow pages backfilled', () {
+  test('bg keyless 正規化成 p{i} + overflow pages backfilled', () {
     final note = Note.fromJson({
       'id': 'a1b2',
       'title': 't',
@@ -190,16 +190,18 @@ void main() {
         },
       ],
     });
-    // 無 key 維持空（運行期 _bgKey 以 p{i} 兜底）；第 1、2 頁補空白頁（鍵 x1、x2，尺寸套末頁）
+    // 無 key 舊文件 → fromJson 正規化成 p0（src=0）；第 1、2 頁補空白頁（鍵 x1、x2，尺寸套末頁）
     expect(note.backgrounds.length, 3);
-    expect(note.backgrounds[0].key, '');
+    expect(note.backgrounds[0].key, 'p0');
+    expect(note.backgrounds[0].src, 0);
     expect(note.backgrounds[1].key, 'x1');
     expect(note.backgrounds[2].key, 'x2');
     expect(note.backgrounds[1].src, isNull);
     expect(note.backgrounds[2].w, 100);
-    // 存檔再讀鍵穩定
+    // 存檔再讀鍵穩定（正規化後的 key/src 寫回，重讀不再變）
     final again = Note.decode(note.encode());
-    expect([for (final b in again.backgrounds) b.key], ['', 'x1', 'x2']);
+    expect([for (final b in again.backgrounds) b.key], ['p0', 'x1', 'x2']);
+    expect([for (final b in again.backgrounds) b.src], [0, null, null]);
   });
 
   test('BG note raster export valid PDF', () async {

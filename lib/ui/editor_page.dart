@@ -236,11 +236,8 @@ class _EditorPageState extends State<EditorPage> {
     _canvasKey.currentState?.invalidateCache();
   }
 
-  /// 該頁底圖鍵（無 key 兜底 `p{i}`）。
-  String _bgKey(int i) {
-    final k = _note.backgrounds[i].key;
-    return k.isEmpty ? 'p$i' : k;
-  }
+  /// 該頁底圖鍵（舊文件缺 key 已在 Note.fromJson 正規化成 `p{i}`）。
+  String _bgKey(int i) => _note.backgrounds[i].key;
 
   /// 頁面結構變化（排序/增刪）後：全部按鍵重載（位置變了，按鍵取是對的）。
   Future<void> _reloadBgImages() async {
@@ -368,15 +365,8 @@ class _EditorPageState extends State<EditorPage> {
   }
 
   /// 該顯示頁對應的原 PDF 頁碼（空白頁返回 null，不渲染）。
-  int? _bgSrc(int i) {
-    final bg = _note.backgrounds[i];
-    if (bg.src != null) return bg.src;
-    final key = bg.key;
-    if (key.isEmpty) return i;
-    final m = RegExp(r'^p(\d+)$').firstMatch(key);
-    if (m != null) return int.parse(m[1]!);
-    return null;
-  }
+  /// 舊文件無 src 的已在 Note.fromJson 正規化，這裡直接讀。
+  int? _bgSrc(int i) => _note.backgrounds[i].src;
 
   /// 縮放結束後：可見頁解碼寬度不夠銳，從原 PDF 按需重渲染更高清的圖。
   /// 舊圖留著擋畫面（先畫舊的），新圖好了才換；只升不降；缺圖也順手補上。
