@@ -19,6 +19,8 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:pdf_document/pdf_document.dart' as pdoc;
 
+import 'page_drag_helper.dart';
+
 Future<Uint8List> _solidPng(int argb) async {
   final rec = ui.PictureRecorder();
   final canvas = ui.Canvas(rec);
@@ -278,8 +280,7 @@ void main() {
     await tester.tap(find.text('第 1/2 頁'));
     await tester.pumpAndSettle();
     expect(find.text('頁面管理'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.arrow_downward).first);
-    await tester.pump(const Duration(milliseconds: 300));
+    await dragPageRow(tester, 0, 200); // 第 1 列拖到第 2 列之後
     expect([for (final b in loaded.backgrounds) b.key], ['k1', 'k0']);
     expect(loaded.strokes.single.page, 1);
   });

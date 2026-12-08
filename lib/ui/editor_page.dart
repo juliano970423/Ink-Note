@@ -837,114 +837,119 @@ class _EditorPageState extends State<EditorPage> {
     }
   }
 
-  /// 分頁條「第 X/Y 頁」入口：排序/插入/刪除（紙/PDF 共用）。
+  /// 分頁條「第 X/Y 頁」入口：整頁縮圖預覽 + 拖曳排序 + 插入/刪除（紙/PDF 共用）。
+  /// 面板本身是獨立 widget（見檔案尾 [_PageManagerSheet]）；資料搬移一律回呼
+  /// 下面這組方法，undo checkpoint / 頁號重映射 / 存檔都在編輯器這邊。
   Future<void> _openPageManager() async {
     if (_note.pageId == null && !_hasPdfPages) return;
-    await showModalBottomSheet(
+    // PDF 的隱式空頁先物化成真頁：面板是結構編輯器，列出來的頁必須每頁都
+    // 對得上 backgrounds（否則插入/刪除會越界），也不能比頁面條少一頁。
+    if (_hasPdfPages && _blankExtra > 0) {
+      _materializeExtraPages();
+      _scheduleAutosave();
+    }
+    await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true, // 80% 高：縮圖＋長列表才放得下
       showDragHandle: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) {
-          // PDF 只列真實底圖頁；紙筆記按隱式頁數（含末尾空頁額度）。
-          final pages = _hasPdfPages ? _note.backgrounds.length : _pageCount;
-          void act(void Function() op) {
-            op();
-            setSheet(() {});
-          }
-
-          return SafeArea(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Padding(
-                  padding: EdgeInsets.only(bottom: 4),
-                  child: Text('頁面管理',
-                      style:
-                          TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                ),
-                Flexible(
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: pages,
-                    itemBuilder: (_, i) {
-                      final bg = i < _note.backgrounds.length
-                          ? _note.backgrounds[i]
-                          : null;
-                      final n = pages;
-                      final count = _note.strokes
-                          .where((s) => s.page == i)
-                          .length;
-                      return ListTile(
-                        dense: true,
-                        leading: CircleAvatar(
-                          radius: 14,
-                          child: Text('${i + 1}',
-                              style: const TextStyle(fontSize: 12)),
-                        ),
-                        title: Text(
-                            '第 ${i + 1} 頁${i == _pageIndex ? '（當前）' : ''}'),
-                        subtitle: Text(bg == null
-                            ? (count == 0 ? '空白頁' : '$count 筆')
-                            : _bgSrc(i) == null
-                                ? '空白頁 · $count 筆'
-                                : 'PDF 第 ${_bgSrc(i)! + 1} 頁 · $count 筆'),
-                        onTap: () {
-                          Navigator.pop(ctx);
-                          _goPage(i);
-                        },
-                        trailing: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            IconButton(
-                              icon: const Icon(Icons.arrow_upward),
-                              tooltip: '上移',
-                              onPressed: i > 0
-                                  ? () => act(() => _movePage(i, i - 1))
-                                  : null,
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.arrow_downward),
-                              tooltip: '下移',
-                              onPressed: i + 1 < n
-                                  ? () => act(() => _movePage(i, i + 1))
-                                  : null,
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.note_add_outlined),
-                              tooltip: '在此頁後插入空白頁',
-                              onPressed: () =>
-                                  act(() => _insertPage(i + 1)),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.delete_outline),
-                              tooltip: '刪除此頁（含筆跡，可撤銷）',
-                              onPressed: n > 1
-                                  ? () => act(() => _deletePage(i))
-                                  : null,
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: TextButton.icon(
-                    icon: const Icon(Icons.add),
-                    label: const Text('在末尾加空白頁'),
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      _addPageEnd();
-                    },
-                  ),
-                ),
-              ],
-            ),
-          );
-        },
-      ),
+      builder: (_) => _PageManagerSheet(owner: this),
     );
+  }
+
+  /// 該頁整頁取景框（縮圖預覽用）。
+  /// 座標與筆跡同系（頁內原點 24,24，同 [_clipRectForPage]）：紙頁用紙張
+  /// 尺寸，PDF 用底圖比例；超出底圖的空頁套末頁尺寸。
+  Rect _pageFrame(int i) {
+    if (_hasPdfPages) {
+      final bg = i < _note.backgrounds.length
+          ? _note.backgrounds[i]
+          : _note.backgrounds.last;
+      return Rect.fromLTWH(24, 24, _bgWidth, _bgWidth * bg.h / bg.w);
+    }
+    final size = PageSize.byId(_note.pageId);
+    if (size == null) {
+      return const Rect.fromLTWH(24, 24, _bgWidth, _bgWidth * 1.414);
+    }
+    return Rect.fromLTWH(24, 24, size.wPx, size.hPx);
+  }
+
+  /// 縮圖快取 key = 內容身份（不是頁序）：搬頁/插頁後各頁縮圖跟著走，不必重畫。
+  /// PDF 用底圖 key；紙筆記用該頁筆跡物件與貼圖 id 的身份雜湊。
+  /// 面板是模態的（開著畫不了圖），所以 key 不含開著期間會變的東西。
+  String _thumbKey(int i) {
+    if (_hasPdfPages && i < _note.backgrounds.length) {
+      return _note.backgrounds[i].key;
+    }
+    final sig = <Object>[];
+    for (final s in _note.strokes) {
+      if (s.page == i) sig.add(identityHashCode(s));
+    }
+    for (final m in _note.images) {
+      if (m.page == i) sig.add(m.id);
+    }
+    return 'p$i:${sig.length}:${sig.isEmpty ? 0 : Object.hashAll(sig)}';
+  }
+
+  /// 該頁縮圖：白紙/底圖墊底 + 可見圖層筆跡 + 貼圖（整頁取景）。
+  /// 底圖優先重用已解碼的 [_bgImages]；缺的才讀檔（降採樣解碼，畫完即棄）。
+  Future<Uint8List?> _pageThumb(int i) async {
+    final frame = _pageFrame(i);
+    ui.Image? bg;
+    ui.Image? tempBg;
+    final temps = <ui.Image>[];
+    try {
+      if (_hasPdfPages && i < _note.backgrounds.length) {
+        bg = _bgImages[i];
+        if (bg == null) {
+          final bytes =
+              await widget.repo.loadBackground(_note.id, _bgKey(i));
+          if (bytes != null) {
+            tempBg = await decodePng(bytes, targetWidth: 480);
+            bg = tempBg;
+          }
+        }
+      }
+      final imgs = <NoteImage>[
+        for (final m in _note.images)
+          if (m.page == i) m,
+      ];
+      final decoded = <String, ui.Image>{};
+      for (final m in imgs) {
+        var im = _noteImgs[m.id];
+        if (im == null) {
+          final b = await widget.repo.loadImage(_note.id, m.id);
+          if (b != null) {
+            final t = await decodePng(b, targetWidth: 480);
+            if (t != null) {
+              temps.add(t);
+              im = t;
+            }
+          }
+        }
+        if (im != null) decoded[m.id] = im;
+      }
+      final r = await renderThumbnail(
+        [
+          for (final s in _note.strokes)
+            if (s.page == i && !_note.hiddenLayers.contains(s.layer)) s,
+        ],
+        hlWidth: _hlWidth,
+        params: _params,
+        images: imgs,
+        noteImages: decoded,
+        hiddenLayers: _note.hiddenLayers,
+        bgImage: bg,
+        bgRect: bg != null ? frame : null,
+        frame: frame,
+        maxWidth: 160,
+      );
+      return r;
+    } finally {
+      tempBg?.dispose();
+      for (final t in temps) {
+        t.dispose();
+      }
+    }
   }
 
   /// 平移內容區：有紙/底圖為全部堆疊紙框，無限畫布為筆跡包圍盒；
@@ -3182,8 +3187,398 @@ class _EditorPageState extends State<EditorPage> {
   }
 }
 
+/// 頁面管理面板：整頁縮圖 + 拖曳排序 + 插入/刪除/跳頁。
+/// 只做展示與互動；資料搬移一律回呼 owner（[_EditorPageState]），
+/// undo checkpoint、頁號重映射、存檔都在那邊，面板不碰資料。
+class _PageManagerSheet extends StatefulWidget {
+  const _PageManagerSheet({required this.owner});
+
+  /// 編輯器狀態：頁面數據與操作回調都從這讀（面板是模態的，讀到永遠最新）。
+  final _EditorPageState owner;
+
+  @override
+  State<_PageManagerSheet> createState() => _PageManagerSheetState();
+}
+
+class _PageManagerSheetState extends State<_PageManagerSheet> {
+  /// 縮圖快取（key 見 [_EditorPageState._thumbKey]；null = 空白頁/失敗佔位）。
+  final Map<String, Uint8List?> _thumbs = {};
+  /// 排隊中或繪製中的 key（避免同一張重複排隊）。
+  final Set<String> _pending = {};
+  /// 待渲染任務 (key, 頁序, 結構版本)。
+  final List<(String, int, int)> _queue = [];
+  /// 同時在畫的張數：上限 2，別把主線程一次畫滿（幾百頁捲動才不會掉幀）。
+  int _active = 0;
+  /// 結構版本：排序/插入/刪除 +1，在途的舊結果作廢。
+  int _epoch = 0;
+
+  _EditorPageState get o => widget.owner;
+
+  /// 該列縮圖：快取有就直接給；沒有就排隊渲染（build 期間不等它）。
+  Uint8List? _thumbFor(int i) {
+    final key = o._thumbKey(i);
+    if (_thumbs.containsKey(key)) return _thumbs[key];
+    if (!_pending.contains(key)) {
+      _pending.add(key);
+      _queue.add((key, i, _epoch));
+      _pump();
+    }
+    return null;
+  }
+
+  void _pump() {
+    while (_active < 2 && _queue.isNotEmpty) {
+      final (key, page, epoch) = _queue.removeAt(0);
+      _active++;
+      _render(key, page, epoch);
+    }
+  }
+
+  Future<void> _render(String key, int page, int epoch) async {
+    Uint8List? bytes;
+    try {
+      bytes = await o._pageThumb(page);
+    } catch (e) {
+      AppLog.w('thumb', '頁面縮圖渲染失敗 p$page: $e');
+      bytes = null;
+    } finally {
+      _active--;
+    }
+    // 面板已關 / 頁序已變：結果作廢（_invalidate 已清 pending）
+    if (!mounted || epoch != _epoch) {
+      _pump(); // 作廢也要讓位：active 已還，排隊的才跑得下去
+      return;
+    }
+    _pending.remove(key);
+    while (_thumbs.length > 120) {
+      _thumbs.remove(_thumbs.keys.first); // LinkedHashMap：先進先出＝最舊先淘汰
+    }
+    _thumbs[key] = bytes;
+    setState(() {});
+    _pump();
+  }
+
+  /// 結構變了：作廢在途與排隊的渲染（頁序已變，對不上新 key）。
+  /// 快取留著——key 是內容身份，搬頁後依然正確，不用全部重畫。
+  void _invalidate() {
+    _epoch++;
+    _queue.clear();
+    _pending.clear();
+  }
+
+  /// 面板內任何操作後的統一收尾：作廢在途渲染 + 刷新（讀最新頁數/當前頁）。
+  void _changed() {
+    _invalidate();
+    setState(() {});
+  }
+
+  /// ReorderableListView 的回呼：[onReorderItem] 的 [newIndex] 已是落點位
+  /// （框架幫忙扣掉被搬走的那格），不用像舊 onReorder 自己 -1。
+  void _onReorder(int oldIndex, int newIndex) {
+    if (oldIndex == newIndex) return;
+    o._movePage(oldIndex, newIndex);
+    _changed();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    // PDF 只列真實底圖頁（_openPageManager 已先把隱式空頁物化）；
+    // 紙筆記按隱式頁數（含末尾空頁額度）。
+    final pages = o._hasPdfPages ? o._note.backgrounds.length : o._pageCount;
+    final current = o._pageIndex;
+    return SizedBox(
+      height: MediaQuery.sizeOf(context).height * 0.8,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
+            child: Row(
+              children: [
+                const Text('頁面管理',
+                    style:
+                        TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                const SizedBox(width: 8),
+                Text('共 $pages 頁',
+                    style: TextStyle(fontSize: 12, color: scheme.outline)),
+                const Spacer(),
+                TextButton.icon(
+                  onPressed: () {
+                    o._addPageEnd();
+                    _changed();
+                  },
+                  icon: const Icon(Icons.add, size: 18),
+                  label: const Text('在末尾加空白頁'),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+          Expanded(
+            child: ReorderableListView.builder(
+              // 拖曳把手每列自己給（不要預設的「長按整列＝拖」，會吃掉跳頁長按）
+              buildDefaultDragHandles: false,
+              padding: const EdgeInsets.only(bottom: 8),
+              proxyDecorator: (child, index, animation) => Material(
+                elevation: 6,
+                borderRadius: BorderRadius.circular(10),
+                clipBehavior: Clip.antiAlias,
+                child: child,
+              ),
+              onReorderItem: _onReorder,
+              itemCount: pages,
+              itemBuilder: (_, i) => _row(context, i, current, pages),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Text(
+              '拖曳 ⠿ 調整順序 · 點縮圖跳頁',
+              style: TextStyle(fontSize: 11, color: scheme.outline),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _row(BuildContext context, int i, int current, int pages) {
+    final scheme = Theme.of(context).colorScheme;
+    final bg = i < o._note.backgrounds.length ? o._note.backgrounds[i] : null;
+    final count = [for (final s in o._note.strokes) if (s.page == i) s].length;
+    final subtitle = bg == null
+        ? (count == 0 ? '空白頁' : '$count 筆')
+        : o._bgSrc(i) == null
+            ? '空白頁 · $count 筆'
+            : 'PDF 第 ${o._bgSrc(i)! + 1} 頁 · $count 筆';
+    final isCurrent = i == current;
+    final frame = o._pageFrame(i);
+    const th = 76.0;
+    final tw = (th * frame.width / frame.height).clamp(46.0, 112.0);
+
+    return Material(
+      // key 用內容身份：拖放後同頁保持同一 widget，鄰列才會平滑讓位
+      key: ValueKey(o._thumbKey(i)),
+      color: isCurrent
+          ? scheme.primaryContainer.withValues(alpha: 0.5)
+          : Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          Navigator.pop(context);
+          o._goPage(i);
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+          child: Row(
+            children: [
+              // 列身：長按拖曳、短按跳頁
+              Expanded(
+                child: ReorderableDelayedDragStartListener(
+                  index: i,
+                  child: Row(
+                    children: [
+                      const SizedBox(width: 6),
+                      _thumbBox(i, tw, th, scheme),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              '第 ${i + 1} 頁${isCurrent ? '（當前）' : ''}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                  fontSize: 14, fontWeight: FontWeight.w500),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              subtitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: 11.5, color: scheme.outline),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              // 拖曳把手：按下去就能拖，不等長按
+              ReorderableDragStartListener(
+                index: i,
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child:
+                      Icon(Icons.drag_handle, size: 20, color: scheme.outline),
+                ),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.note_add_outlined, size: 20),
+                tooltip: '在此頁後插入空白頁',
+                onPressed: () {
+                  o._insertPage(i + 1);
+                  _changed();
+                },
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                icon: const Icon(Icons.delete_outline, size: 20),
+                tooltip: '刪除此頁（含筆跡，可撤銷）',
+                onPressed: pages > 1
+                    ? () {
+                        o._deletePage(i);
+                        _changed();
+                      }
+                    : null,
+              ),
+              _moreMenu(i, pages),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 縮圖方塊：有圖顯示圖，沒有就顯示頁碼佔位（渲染中/空白頁/失敗）。
+  Widget _thumbBox(int i, double w, double h, ColorScheme scheme) {
+    final bytes = _thumbFor(i);
+    Widget label() => Text('${i + 1}',
+        style: TextStyle(fontSize: 11, color: scheme.outline));
+    return Container(
+      width: w,
+      height: h,
+      clipBehavior: Clip.antiAlias,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: scheme.outlineVariant),
+      ),
+      child: bytes == null
+          ? label()
+          : Image.memory(
+              bytes,
+              width: w,
+              height: h,
+              fit: BoxFit.contain,
+              gaplessPlayback: true,
+              errorBuilder: (_, _, _) => label(),
+            ),
+    );
+  }
+
+  /// 長距離移動入口（幾百頁用拖的太痛苦）。
+  Widget _moreMenu(int i, int pages) {
+    return PopupMenuButton<String>(
+      tooltip: '更多操作',
+      icon: const Icon(Icons.more_vert, size: 20),
+      onSelected: (v) {
+        switch (v) {
+          case 'ask':
+            unawaited(_askMoveTo(i, pages));
+            break;
+          case 'first':
+            if (i != 0) {
+              o._movePage(i, 0);
+              _changed();
+            }
+            break;
+          case 'last':
+            if (i != pages - 1) {
+              o._movePage(i, pages - 1);
+              _changed();
+            }
+            break;
+        }
+      },
+      itemBuilder: (_) => const [
+        PopupMenuItem(value: 'ask', child: Text('移動到第 N 頁…')),
+        PopupMenuItem(value: 'first', child: Text('移到最前')),
+        PopupMenuItem(value: 'last', child: Text('移到最後')),
+      ],
+    );
+  }
+
+  Future<void> _askMoveTo(int i, int pages) async {
+    if (!mounted) return;
+    final picked = await showDialog<String>(
+      context: context,
+      builder: (_) => _MoveToDialog(pages: pages, initial: i + 1),
+    );
+    if (picked == null || !mounted) return;
+    final target = int.parse(picked) - 1;
+    if (target == i) return;
+    o._movePage(i, target);
+    _changed();
+  }
+}
+
+/// 「移動到第 N 頁」輸入對話框。
+/// controller 由這個 State 擁有（dispose 在 State.dispose）：對話框退場動畫
+/// 期間 TextField 還會更新，提早 dispose 會炸 "used after being disposed"。
+class _MoveToDialog extends StatefulWidget {
+  const _MoveToDialog({required this.pages, required this.initial});
+
+  final int pages;
+  final int initial;
+
+  @override
+  State<_MoveToDialog> createState() => _MoveToDialogState();
+}
+
+class _MoveToDialogState extends State<_MoveToDialog> {
+  late final TextEditingController _ctrl =
+      TextEditingController(text: '${widget.initial}');
+  var _err = '';
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('移動到第幾頁？'),
+      content: TextField(
+        controller: _ctrl,
+        autofocus: true,
+        keyboardType: TextInputType.number,
+        decoration: InputDecoration(
+          labelText: '第 1 ~ ${widget.pages} 頁',
+          errorText: _err.isEmpty ? null : _err,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('取消'),
+        ),
+        TextButton(
+          onPressed: () {
+            final v = int.tryParse(_ctrl.text.trim());
+            if (v == null || v < 1 || v > widget.pages) {
+              setState(() => _err = '請輸入 1 到 ${widget.pages} 的頁碼');
+              return;
+            }
+            Navigator.pop(context, _ctrl.text.trim());
+          },
+          child: const Text('移動'),
+        ),
+      ],
+    );
+  }
+}
+
 /// 縮圖渲染：把筆跡畫到小圖並編碼 PNG（列表頁預覽用）。
 /// PDF 底圖筆記傳入該頁底圖（已解碼）+ 頁內區域，底圖墊底。
+/// [frame] 強制按頁面框取景（頁面管理的整頁預覽；空白頁也出圖）。
 Future<Uint8List?> renderThumbnail(List<Stroke> strokes,
     {double maxWidth = 240,
     double hlWidth = 3.0,
@@ -3192,7 +3587,8 @@ Future<Uint8List?> renderThumbnail(List<Stroke> strokes,
     Map<String, ui.Image>? noteImages,
     List<int> hiddenLayers = const [],
     ui.Image? bgImage,
-    Rect? bgRect}) async {
+    Rect? bgRect,
+    Rect? frame}) async {
   ui.Image? bg = bgImage;
   double minX = double.infinity,
       minY = double.infinity,
@@ -3204,6 +3600,14 @@ Future<Uint8List?> renderThumbnail(List<Stroke> strokes,
     minY = bgRect.top;
     maxX = bgRect.right;
     maxY = bgRect.bottom;
+    margin = 0;
+  } else if (frame != null) {
+    // 整頁取景（頁面管理預覽）：不管內容多少都按頁面框取景，
+    // 空白頁也畫得出白紙；不傳 frame 則維持「內容放大」（列表縮圖）。
+    minX = frame.left;
+    minY = frame.top;
+    maxX = frame.right;
+    maxY = frame.bottom;
     margin = 0;
   } else {
     if (strokes.isEmpty) return null;

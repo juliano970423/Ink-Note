@@ -543,9 +543,11 @@ int _cornerCount(List<Offset> pts) {
 }
 
 /// PNG/JPEG 字節解碼為 ui.Image（底圖/縮圖用），失敗返回 null。
-Future<ui.Image?> decodePng(Uint8List bytes) async {
+/// [targetWidth] 降採樣解碼：縮圖預覽只用幾百 px，直接解 2400px 原圖會卡。
+Future<ui.Image?> decodePng(Uint8List bytes, {int? targetWidth}) async {
   try {
-    final codec = await ui.instantiateImageCodec(bytes);
+    final codec = await ui.instantiateImageCodec(bytes,
+        targetWidth: targetWidth);
     final frame = await codec.getNextFrame();
     return frame.image;
   } catch (e) {

@@ -7,6 +7,8 @@ import 'package:ink_notes/ui/editor_page.dart';
 import 'package:ink_notes/ui/eraser_icons.dart';
 import 'package:ink_notes/ui/ink_canvas.dart';
 
+import 'page_drag_helper.dart';
+
 Note _a4note() => Note(
       id: 'a1b2',
       title: 't',
@@ -71,8 +73,7 @@ void main() {
     await tester.tap(find.text('第 1/2 頁'));
     await tester.pumpAndSettle();
     expect(find.text('頁面管理'), findsOneWidget);
-    await tester.tap(find.byIcon(Icons.arrow_downward).first);
-    await tester.pump(const Duration(milliseconds: 300));
+    await dragPageRow(tester, 0, 200); // 第 1 列拖到第 2 列之後
     expect([for (final s in loaded.strokes) s.page], [1, 0]);
     expect(find.text('第 2/2 頁'), findsOneWidget);
   });
@@ -319,9 +320,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('第 1/2 頁'));
     await tester.pumpAndSettle();
-    // 第 2 頁上移：筆跡與圖片頁號一起搬
-    await tester.tap(find.byIcon(Icons.arrow_upward).last);
-    await tester.pump(const Duration(milliseconds: 300));
+    // 第 2 列往上拖到第 1 頁前：筆跡與圖片頁號一起搬
+    await dragPageRow(tester, 1, -200);
     expect([for (final s in loaded.strokes) s.page], [1, 0]);
     expect(loaded.images.single.page, 0);
     // 刪第 1 頁（有筆跡＋圖片）：一起丟
